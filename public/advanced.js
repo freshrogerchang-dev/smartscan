@@ -57,69 +57,20 @@ for(const format of ["csv","xlsx"])$("table-"+format).onclick=()=>{try{
   const blob=format==="csv"?new Blob([advanced.csv(tableRows)],{type:"text/csv;charset=utf-8"}):new Blob([productivity.zip(advanced.xlsxEntries(tableRows))],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
   downloadBlob(blob,"smartscan-table."+format);
 }catch(error){$("table-message").textContent=error.message;}};
-const barcodeScripts={};
-function loadBarcodeScript(src){
-  return barcodeScripts[src]||=new Promise((resolve,reject)=>{const script=document.createElement("script");script.src=src;script.onload=resolve;script.onerror=()=>{script.remove();reject(Error("條碼辨識器載入失敗，請連網重試"));};document.head.append(script);}).catch(error=>{delete barcodeScripts[src];throw error;});
+let barcodeScript;
+function loadBarcodeReader(){
+  if(window.ZXingBrowser)return Promise.resolve();
+  if(!barcodeScript)barcodeScript=new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="/vendor/zxing-browser-0.1.5.js";script.onload=resolve;script.onerror=()=>{script.remove();reject(Error("條碼辨識器載入失敗，請連網重試"));};document.head.append(script);}).catch(error=>{barcodeScript=null;throw error;});return barcodeScript;
 }
-let wasmReader;
-function loadWasmReader(){
-  return wasmReader||=(async()=>{
-    if(!window.WebAssembly)throw Error("此瀏覽器不支援 WebAssembly");
-    await loadBarcodeScript("/vendor/zxing-wasm-reader-3.1.9.js");
-    // The package defaults to a public CDN; always load the same-origin copy.
-    await window.ZXingWASM.prepareZXingModule({overrides:{locateFile:()=>"/vendor/zxing-reader-3.1.9.wasm"},fireImmediately:true});
-  })().catch(error=>{wasmReader=null;throw error;});
-}
-function fillInvoice(invoice){
-  $("receipt-date").value=invoice.date;$("receipt-amount").value=String(invoice.total);$("receipt-currency").value="TWD";$("claim-reference").value=invoice.number;
-  $("receipt-message").textContent=`已由發票 QR 填入 ${invoice.number}，請核對原件。`;$("barcode-message").textContent=`已將 ${invoice.number} 填入收據日期、總金額、幣別與憑證編號。`;markDirty();
-}
-function renderBarcodes(){
-  const container=$("barcode-results");container.replaceChildren();
-  for(const result of barcodeResults){
-    const item=document.createElement("article"),title=document.createElement("h3"),text=document.createElement("pre"),invoice=advanced.invoice(result.text);item.className="library-item";
-    title.textContent=`第 ${result.page} 頁 · ${invoice?"電子發票 "+invoice.number:result.format}`;item.append(title);
-    if(invoice){
-      const summary=document.createElement("p"),button=document.createElement("button");
-      summary.textContent=`日期 ${invoice.date} · 總計 NT$${invoice.total} · 隨機碼 ${invoice.random} · 賣方統編 ${invoice.seller}${invoice.buyer?" · 買方統編 "+invoice.buyer:""}`;
-      button.className="secondary-button";button.textContent="填入收據欄位";button.onclick=()=>{if(!busy)fillInvoice(invoice);};item.append(summary,button);
-    }
-    text.textContent=result.text;item.append(text);container.append(item);
-  }
-}
-function scaledCanvas(canvas,scale,smooth){const output=document.createElement("canvas");output.width=Math.max(1,Math.round(canvas.width*scale));output.height=Math.max(1,Math.round(canvas.height*scale));const context=output.getContext("2d");context.imageSmoothingEnabled=smooth;context.imageSmoothingQuality="high";context.drawImage(canvas,0,0,output.width,output.height);return output;}
-// Used only when WebAssembly is unavailable; reads one code per page.
+function renderBarcodes(){const container=$("barcode-results");container.replaceChildren();for(const result of barcodeResults){const item=document.createElement("article");item.className="library-item";const title=document.createElement("h3");title.textContent=`第 ${result.page} 頁 · ${result.format}`;const text=document.createElement("pre");text.textContent=result.text;item.append(title,text);container.append(item);}}
 async function decodeBarcodeCanvas(canvas){
+  let lastError;
   for(const scale of [1,.5,1.5]){
-    const input=scale===1?canvas:scaledCanvas(canvas,scale,false);
-    try{const result=await new window.ZXingBrowser.BrowserMultiFormatReader().decodeFromCanvas(input);return [{format:window.ZXingBrowser.BarcodeFormat[result.getBarcodeFormat()]||String(result.getBarcodeFormat()),text:result.getText()}];}
-    catch(error){if(!/not.?found|No MultiFormat Readers/i.test(error.name+" "+error.message))throw error;}
+    let input=canvas;
+    if(scale!==1){input=document.createElement("canvas");input.width=Math.max(1,Math.round(canvas.width*scale));input.height=Math.max(1,Math.round(canvas.height*scale));const context=input.getContext("2d");context.imageSmoothingEnabled=false;context.drawImage(canvas,0,0,input.width,input.height);}
+    try{return await new window.ZXingBrowser.BrowserMultiFormatReader().decodeFromCanvas(input);}catch(error){lastError=error;if(!/not.?found|No MultiFormat Readers/i.test(error.name+" "+error.message))throw error;}
   }
-  return [];
-}
-async function decodeWithWasm(page){
-  const found=new Map();
-  const read=async canvas=>{
-    const pixels=canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height);
-    for(const code of await window.ZXingWASM.readBarcodes(pixels,{tryHarder:true,maxNumberOfSymbols:20}))if(code.isValid&&code.text)found.set(code.format+"\n"+code.text,{format:code.format,text:code.text});
-    return advanced.codesComplete([...found.values()]);
-  };
-  const base=await pageCanvas(page);
-  if(await read(base))return [...found.values()];
-  // Averaging pixels recovers slightly blurred codes; full resolution recovers small ones.
-  if(Math.max(base.width,base.height)>1200&&await read(scaledCanvas(base,.5,true)))return [...found.values()];
-  const full=await pageCanvas(page,4096);
-  if(full.width>base.width&&await read(full))return [...found.values()];
-  // Automatic camera cropping can cut a code off; a crop the user chose is respected.
-  if(page.crop&&page.autoCropState==="applied")await read(await pageCanvas({...page,crop:null}));
-  return [...found.values()];
-}
-async function decodePage(page){
-  let ready=true;try{await loadWasmReader();}catch{ready=false;}
-  if(ready)return decodeWithWasm(page);
-  const canvas=await pageCanvas(page);
-  if(window.BarcodeDetector){try{const codes=await new window.BarcodeDetector().detect(canvas);if(codes.length)return codes.map(code=>({format:code.format,text:code.rawValue}));}catch{/* Native support varies; use the bundled decoder. */}}
-  await loadBarcodeScript("/vendor/zxing-browser-0.1.5.js");return decodeBarcodeCanvas(canvas);
+  throw lastError;
 }
 $("barcode-detect").onclick=async()=>{
   if(busy)return;if(!pages.length)return $("barcode-message").textContent="請先匯入含碼的圖片。";
@@ -128,11 +79,14 @@ $("barcode-detect").onclick=async()=>{
     $("barcode-message").textContent=`正在辨識 ${i+1}/${pages.length}`;
     setWorkProgress(i/pages.length*100,"辨識 QR／條碼",`第 ${i+1} / ${pages.length} 頁`);
     try{
-      found.push(...(await decodePage(pages[i])).map(code=>({page:i+1,...code})));
+      const canvas=await pageCanvas(pages[i]);let codes=[];
+      if(window.BarcodeDetector){try{codes=await new window.BarcodeDetector().detect(canvas);}catch(error){/* Native support varies; use the bundled decoder. */}}
+      if(codes.length)found.push(...codes.map(code=>({page:i+1,format:code.format,text:code.rawValue})));
+      else{await loadBarcodeReader();try{const result=await decodeBarcodeCanvas(canvas);found.push({page:i+1,format:window.ZXingBrowser.BarcodeFormat[result.getBarcodeFormat()]||String(result.getBarcodeFormat()),text:result.getText()});}catch(error){if(!/not.?found|No MultiFormat Readers/i.test(error.name+" "+error.message))throw error;}}
     }catch(error){errors.push(`第 ${i+1} 頁：${error.message}`);}
     setWorkProgress((i+1)/pages.length*100,"辨識 QR／條碼",`${i+1} / ${pages.length} 頁已檢查，找到 ${found.length} 個碼`);
   }
-  barcodeResults=found;renderBarcodes();markDirty();$("barcode-message").textContent=`找到 ${found.length} 個碼。`+(errors.length?"處理問題："+errors.join("；"):(found.length?"請核對原件。":"請靠近、對焦並避免反光後重拍；不代表一定沒有碼。"));
+  barcodeResults=found;renderBarcodes();markDirty();$("barcode-message").textContent=`找到 ${found.length} 個碼。`+(errors.length?"處理問題："+errors.join("；"):"未辨識頁可嘗試裁切、旋轉或提高對比；不代表一定沒有碼。");
   }finally{lock(false);updateDocumentControls();}
 };
 $("barcode-download").onclick=()=>{if(!barcodeResults.length)return msg("尚無條碼結果");downloadBlob(new Blob([JSON.stringify(barcodeResults,null,2)],{type:"application/json;charset=utf-8"}),"smartscan-codes.json");};

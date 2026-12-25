@@ -129,13 +129,13 @@ $("clear").onclick = () => {
   if(typeof resetDocument === "function")resetDocument();
   render();
 };
-async function pageCanvas(page, maxSide = 2400) {
+async function pageCanvas(page) {
   let image = await load(page.url);
   if(page.perspective&&typeof perspectiveCanvas==="function")image=perspectiveCanvas(image,page.perspective);
   const canvas = document.createElement("canvas");
   const crop=page.crop || {x:0,y:0,width:1,height:1};
   const sx=crop.x*(image.naturalWidth||image.width),sy=crop.y*(image.naturalHeight||image.height),sw=crop.width*(image.naturalWidth||image.width),sh=crop.height*(image.naturalHeight||image.height);
-  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const scale = Math.min(1, 2400 / Math.max(sw, sh));
   const width = Math.max(1, Math.round(sw * scale)), height = Math.max(1, Math.round(sh * scale));
   const sideways = page.rotation % 180 !== 0;
   canvas.width = sideways ? height : width;
