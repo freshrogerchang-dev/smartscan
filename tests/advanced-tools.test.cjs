@@ -32,3 +32,17 @@ test('AI prompts mark source as untrusted, request page citations and reject sil
  const prompt=a.readingPrompt('[P1]\nBudget 200','How much?');assert.match(prompt[0].content,/untrusted/);assert.match(prompt[0].content,/\[P1\]/);assert.equal(JSON.parse(prompt[1].content).document,'[P1]\nBudget 200');assert.throws(()=>a.readingPrompt('x'.repeat(12001),''));
  assert.deepEqual(a.modelOptions(true).expectedInputs.map(item=>item.type),['text','image']);
 });
+
+const invoiceQr='AB12345678'+'1141225'+'1234'+'00000064'+'00000069'+'00000000'+'12345678'+'YWJjZGVmZ2hpamtsbW5vcA=='+':**********:2:2:1:咖啡:1:50:';
+test('Taiwan e-invoice QR yields ISO date, hexadecimal total and tax IDs',()=>{
+ assert.deepEqual(a.invoice(invoiceQr),{number:'AB12345678',date:'2025-12-25',random:'1234',sales:100,total:105,buyer:'',seller:'12345678'});
+});
+test('other codes and impossible dates are not treated as invoices',()=>{
+ for(const text of ['','**三明治:1:55','https://example.com','11412AB123456781234','BEGIN:VCARD',invoiceQr.replace('1141225','1140230'),invoiceQr.slice(0,76)])assert.equal(a.invoice(text),null);
+});
+test('scan continues until both halves of an invoice are read',()=>{
+ const left={format:'QRCode',text:invoiceQr},right={format:'QRCode',text:'**三明治:1:55'};
+ assert.equal(a.codesComplete([]),false);assert.equal(a.codesComplete([{format:'Code39',text:'X'}]),false);
+ assert.equal(a.codesComplete([left]),false);assert.equal(a.codesComplete([right]),false);
+ assert.equal(a.codesComplete([left,right]),true);assert.equal(a.codesComplete([{format:'QRCode',text:'https://example.com'}]),true);
+});
